@@ -1,5 +1,9 @@
 # HP Invoices
 
+## 3.0.8
+
+Loads EAO's points calculator on invoice export so saved points show their value.
+
 ## 3.0.7
 
 Invoices show one totals block. Points reduce the order total, and store credit
