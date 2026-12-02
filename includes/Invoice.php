@@ -830,6 +830,7 @@ class Invoice {
 
 		$raw_points = $this->order->get_meta( '_eao_pending_points_to_redeem', true );
 		$points = $this->is_valid_selection_number( $raw_points, true ) ? (int) $raw_points : 0;
+		$this->load_eao_points_calculator();
 		if ( function_exists( 'eao_points_pending_redemption_discount' ) ) {
 			try {
 				$amount = (float) eao_points_pending_redemption_discount( $this->order );
@@ -850,6 +851,21 @@ class Invoice {
 		}
 
 		return array( 'points' => $points, 'amount' => 0.0 );
+	}
+
+	/**
+	 * Load the EAO calculator when its admin page bootstrap has not run.
+	 */
+	private function load_eao_points_calculator(): void {
+		if ( ! function_exists( 'eao_points_pending_redemption_discount' ) && defined( 'EAO_PLUGIN_DIR' ) ) {
+			$eao_utility_file = EAO_PLUGIN_DIR . 'eao-utility-functions.php';
+			if ( is_readable( $eao_utility_file ) ) {
+				try {
+					require_once $eao_utility_file;
+				} catch ( \Throwable $error ) {
+				}
+			}
+		}
 	}
 
 	private function get_saved_store_credit(): float {

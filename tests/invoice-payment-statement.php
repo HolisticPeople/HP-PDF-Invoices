@@ -24,7 +24,9 @@ $reads = 0;
 $outstanding = 65628;
 $minorUnit = 2;
 $GLOBALS['eao_value'] = null;
-if (($argv[2] ?? '') !== 'absent-owner') {
+$test_mode = $argv[2] ?? '';
+$test_eao_loader = in_array( $test_mode, [ 'eao-loader', 'eao-loader-missing' ], true );
+if ($test_mode !== 'absent-owner') {
     function hp_core_order_collection_snapshot_v1($order) {
         $GLOBALS['reads']++;
         $base = ['contract_version'=>'2.0', 'available'=>true, 'order_id'=>$order->get_id(), 'currency'=>'usd', 'minor_unit'=>$GLOBALS['minorUnit'], 'balance_state'=>'unpaid', 'exception_codes'=>[], 'cash_settled'=>0, 'outstanding'=>$GLOBALS['outstanding']];
@@ -42,6 +44,8 @@ if (($argv[2] ?? '') !== 'absent-owner') {
             default: return $base;
         }
     }
+}
+if ($test_mode !== 'absent-owner' && ! $test_eao_loader) {
     function eao_points_pending_redemption_discount($order): float {
         if ($GLOBALS['eao_value'] instanceof Throwable) {
             throw $GLOBALS['eao_value'];
@@ -88,7 +92,7 @@ function statement(InvoiceFixture $invoice): array {
 
 $pendingPoints = ['_eao_pending_points_to_redeem'=>462];
 $selection = ['_eao_current_points_discount'=>['points'=>388,'amount'=>38.80], '_eao_pending_points_to_redeem'=>388, '_eao_pending_store_credit_to_apply'=>144];
-if (($argv[2] ?? '') === 'absent-owner') {
+if ($test_mode === 'absent-owner') {
     $invoice = new InvoiceFixture(new WC_Order($pendingPoints + ['_eao_current_points_discount'=>['points'=>462,'amount'=>46.20]], 'pending', 418.20));
     [$rows, $raw] = statement($invoice);
     same('-$46.20', $rows['points_discount']['value'], 'Saved snapshot values points without EAO');
@@ -97,6 +101,48 @@ if (($argv[2] ?? '') === 'absent-owner') {
     same(372.0, $raw['balance_due']['raw_value'], 'Raw balance without collection owner');
     echo "Invoice totals with absent Core collection and EAO functions passed.\n";
     exit(0);
+}
+
+if ( $test_eao_loader ) {
+	$dir = sys_get_temp_dir() . '/hp-pdfi-eao-' . bin2hex( random_bytes( 8 ) );
+	if ( ! mkdir( $dir ) ) {
+		throw new RuntimeException( 'Could not create the EAO fixture directory.' );
+	}
+
+	$eao_utility_file = $dir . '/eao-utility-functions.php';
+	try {
+		define( 'EAO_PLUGIN_DIR', $dir . '/' );
+		$outstanding = 41820;
+		if ( $test_mode === 'eao-loader' ) {
+			$fixture = '<?php function eao_points_pending_redemption_discount( $order ) { return 46.20; }';
+			if ( false === file_put_contents( $eao_utility_file, $fixture ) ) {
+				throw new RuntimeException( 'Could not write the EAO utility fixture.' );
+			}
+
+			same( false, function_exists( 'eao_points_pending_redemption_discount' ), 'EAO calculator is missing before export' );
+			statement( new InvoiceFixture( new WC_Order( $pendingPoints, 'processing', 418.20 ) ) );
+			same( false, function_exists( 'eao_points_pending_redemption_discount' ), 'Finalized order does not load the EAO calculator' );
+
+			[ $rows ] = statement( new InvoiceFixture( new WC_Order( $pendingPoints, 'pending', 418.20 ) ) );
+			same( 'Points (462 points):', $rows['points_discount']['label'], 'Pending points label with on-demand EAO' );
+			same( '-$46.20', $rows['points_discount']['value'], 'On-demand EAO values saved points' );
+			same( '$372.00', $rows['order_total']['value'], 'On-demand EAO reduces the displayed order total' );
+			same( '$372.00', $rows['balance_due']['value'], 'On-demand EAO reduces the collection balance' );
+			same( true, function_exists( 'eao_points_pending_redemption_discount' ), 'Pending order loads the EAO calculator' );
+			echo "Invoice totals with the on-demand EAO calculator passed.\n";
+		} else {
+			[ $rows ] = statement( new InvoiceFixture( new WC_Order( $pendingPoints, 'pending', 418.20 ) ) );
+			same( 'To be applied', $rows['points_discount']['value'], 'Missing EAO utility keeps the points value unknown' );
+			same( '$418.20', $rows['order_total']['value'], 'Missing EAO utility leaves the order total unchanged' );
+			echo "Invoice totals with a missing EAO utility file passed.\n";
+		}
+	} finally {
+		if ( is_file( $eao_utility_file ) ) {
+			unlink( $eao_utility_file );
+		}
+		rmdir( $dir );
+	}
+	exit( 0 );
 }
 
 $outstanding = 41820;
