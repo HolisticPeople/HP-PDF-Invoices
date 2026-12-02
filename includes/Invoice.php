@@ -425,23 +425,7 @@ class Invoice {
 
 		$product_discount = $this->get_total_product_discount_amount();
 		$admin_discount = $this->get_admin_discount_amount();
-		$points_count = $this->get_points_redeemed_count();
-		$points_amount = $this->get_points_discount_amount();
-		
-		// Fallback: check for YITH discount coupons if meta not found
-		if ( $points_amount < 0.01 ) {
-			$used_coupons = $this->order->get_coupon_codes();
-			foreach ( $used_coupons as $coupon_code ) {
-				if ( strpos( $coupon_code, 'ywpar_discount_' ) === 0 ) {
-					$coupon = new \WC_Coupon( $coupon_code );
-					if ( $coupon->get_id() && ! empty( $coupon->get_meta( 'ywpar_coupon' ) ) ) {
-						$points_amount = (float) $coupon->get_amount();
-						$points_count = (int) ( $points_amount * 10 ); // 10 points = $1
-						break;
-					}
-				}
-			}
-		}
+		$points_row = $this->get_points_discount_row( $this->get_points_discount_amount(), $this->get_saved_points_selection() );
 
 		if ( $product_discount > 0.01 ) {
 			$summary[] = array(
@@ -459,13 +443,11 @@ class Invoice {
 			);
 		}
 
-		if ( $points_amount > 0.01 ) {
-			$points_label = $points_count > 0 
-				? sprintf( __( 'Points Discount (%d points):', 'hp-pdf-invoices' ), $points_count ) 
-				: __( 'Points Discount:', 'hp-pdf-invoices' );
+		if ( $points_row !== null ) {
+			$points_amount = abs( $points_row['raw_value'] ?? 0.0 );
 			$summary[] = array(
-				'label' => $points_label,
-				'value' => '-' . \wc_price( $points_amount, array( 'currency' => $currency ) ),
+				'label' => $points_row['label'],
+				'value' => $points_row['text_value'] ?? '-' . \wc_price( $points_amount, array( 'currency' => $currency ) ),
 				'raw'   => $points_amount,
 			);
 		}
@@ -513,16 +495,30 @@ class Invoice {
 	 * @return float
 	 */
 	public function get_balance_due_amount() {
+		$saved_points = $this->get_saved_points_selection();
+		$saved_store_credit = $this->get_saved_store_credit();
+
+		return $this->calculate_balance_due(
+			$this->get_displayed_order_total( $this->get_points_discount_amount() + $saved_points['amount'] ),
+			$this->get_store_credit_applied() + $saved_store_credit,
+			$this->get_other_payments_received_amount(),
+			$saved_points['amount'],
+			$saved_store_credit
+		);
+	}
+
+	private function get_displayed_order_total( float $points_discount ): float {
+		return round( max( 0, $this->get_order_total_amount() - $points_discount ), wc_get_price_decimals() );
+	}
+
+	private function calculate_balance_due( float $order_total, float $store_credit, float $other_payments, float $saved_points_amount, float $saved_store_credit ): float {
 		$snapshot = $this->get_collection_snapshot();
 		if ( $snapshot !== null ) {
-			return $snapshot['outstanding'] / pow( 10, $snapshot['minor_unit'] );
+			$outstanding = $snapshot['outstanding'] / pow( 10, $snapshot['minor_unit'] );
+			return round( max( 0, $outstanding - $saved_points_amount - $saved_store_credit ), max( (int) $snapshot['minor_unit'], wc_get_price_decimals() ) );
 		}
-		$due = $this->get_order_total_amount();
-		$due -= $this->get_points_discount_amount();
-		$due -= $this->get_store_credit_applied();
-		$due -= $this->get_other_payments_received_amount();
 
-		return round( max( 0, $due ), wc_get_price_decimals() );
+		return round( max( 0, $order_total - $store_credit - $other_payments ), wc_get_price_decimals() );
 	}
 
 	/** Optional, read-only Core Collection V2; never infer payment from status. */
@@ -551,16 +547,31 @@ class Invoice {
 		return $snapshot;
 	}
 
-	/** Saved selections are a payment plan, not a Wallet settlement. */
-	public function get_pending_wallet_selection() {
-		$pending = $this->get_eao_pending_points_intent();
-		if ( $this->get_points_discount_amount() > 0 ) { $pending = array( 'points' => 0, 'amount' => 0.0, 'verified' => true ); }
-		$credit = $this->should_use_eao_pending_points_intent() && $this->get_store_credit_applied() <= 0
-			? $this->order->get_meta( '_eao_pending_store_credit_to_apply', true ) : 0;
-		$credit_valid = $credit === '' || $this->is_valid_selection_number( $credit );
-		$pending['store_credit'] = $credit_valid ? round( (float) $credit, wc_get_price_decimals() ) : 0.0;
-		$pending['credit_verified'] = $credit_valid;
-		return $pending;
+	/**
+	 * @param array{points:int,amount:float} $saved_points
+	 */
+	private function get_points_discount_row( float $redeemed_discount, array $saved_points ): ?array {
+		$points_discount = $redeemed_discount + $saved_points['amount'];
+		$points_count = $redeemed_discount > 0 ? $this->get_points_redeemed_count() : $saved_points['points'];
+		$has_unvalued_points = $points_discount === 0.0 && $saved_points['points'] > 0;
+		if ( $points_discount <= 0.01 && ! $has_unvalued_points ) {
+			return null;
+		}
+
+		$row = array(
+			'key'   => 'points_discount',
+			'label' => $points_count > 0
+				? sprintf( __( 'Points (%d points):', 'hp-pdf-invoices' ), $points_count )
+				: __( 'Points:', 'hp-pdf-invoices' ),
+			'class' => 'discount-line',
+		);
+		if ( $points_discount > 0.01 ) {
+			$row['raw_value'] = -$points_discount;
+		} else {
+			$row['text_value'] = __( 'To be applied', 'hp-pdf-invoices' );
+		}
+
+		return $row;
 	}
 
 	/**
@@ -573,27 +584,17 @@ class Invoice {
 		$product_discount = $this->get_total_product_discount_amount();
 		$admin_discount = $this->get_admin_discount_amount();
 		$additional_charge = $this->get_additional_charge_amount();
-		$points_discount = $this->get_points_discount_amount();
-		$points_count = $this->get_points_redeemed_count();
-		$store_credit = $this->get_store_credit_applied();
+		$redeemed_discount = $this->get_points_discount_amount();
+		$saved_points = $this->get_saved_points_selection();
+		$saved_store_credit = $this->get_saved_store_credit();
+		$store_credit = $this->get_store_credit_applied() + $saved_store_credit;
 		$other_payments = $this->get_other_payments_received_amount();
 		$shipping_total = round( (float) $this->order->get_shipping_total(), wc_get_price_decimals() );
 		$tax_total = round( (float) $this->order->get_total_tax(), wc_get_price_decimals() );
-		$order_total = $this->get_order_total_amount();
-		$balance_due = $this->get_balance_due_amount();
-		$pending = $this->get_pending_wallet_selection();
-		$selection_unverified = ! $pending['verified'] || ( $pending['points'] > 0 && $pending['amount'] <= 0 );
-		$has_pending = $selection_unverified || ! $pending['credit_verified'] || $pending['points'] > 0 || $pending['amount'] > 0 || $pending['store_credit'] > 0;
-		$collection_unverified = $selection_unverified || ! $pending['credit_verified'] || $this->get_collection_snapshot() === null;
+		$order_total = $this->get_displayed_order_total( $redeemed_discount + $saved_points['amount'] );
+		$balance_due = $this->calculate_balance_due( $order_total, $store_credit, $other_payments, $saved_points['amount'], $saved_store_credit );
 
 		$rows[] = array(
-			'type'  => 'section',
-			'key'   => 'charges_section',
-			'label' => __( 'Charges', 'hp-pdf-invoices' ),
-		);
-
-		$rows[] = array(
-			'type'      => 'line',
 			'key'       => 'items_subtotal',
 			'label'     => __( 'Items Subtotal:', 'hp-pdf-invoices' ),
 			'raw_value' => $this->get_items_total_gross_amount(),
@@ -601,27 +602,29 @@ class Invoice {
 
 		if ( $product_discount > 0.01 ) {
 			$rows[] = array(
-				'type'      => 'line',
 				'key'       => 'total_product_discount',
-				'label'     => __( 'Total Product Discount:', 'hp-pdf-invoices' ),
-				'raw_value' => -1 * $product_discount,
+				'label'     => __( 'Product Discount:', 'hp-pdf-invoices' ),
+				'raw_value' => -$product_discount,
 				'class'     => 'discount-line',
 			);
 		}
 
 		if ( $admin_discount > 0.01 ) {
 			$rows[] = array(
-				'type'      => 'line',
 				'key'       => 'admin_discount',
-				'label'     => __( 'Admin Discount:', 'hp-pdf-invoices' ),
-				'raw_value' => -1 * $admin_discount,
+				'label'     => __( 'Discount:', 'hp-pdf-invoices' ),
+				'raw_value' => -$admin_discount,
 				'class'     => 'discount-line',
 			);
 		}
-		
+
+		$points_row = $this->get_points_discount_row( $redeemed_discount, $saved_points );
+		if ( $points_row !== null ) {
+			$rows[] = $points_row;
+		}
+
 		if ( $additional_charge > 0.01 ) {
 			$rows[] = array(
-				'type'      => 'line',
 				'key'       => 'additional_charge',
 				'label'     => __( 'Additional Charge:', 'hp-pdf-invoices' ),
 				'raw_value' => $additional_charge,
@@ -629,7 +632,6 @@ class Invoice {
 		}
 
 		$rows[] = array(
-			'type'      => 'line',
 			'key'       => 'shipping',
 			'label'     => __( 'Shipping:', 'hp-pdf-invoices' ),
 			'raw_value' => $shipping_total,
@@ -637,7 +639,6 @@ class Invoice {
 
 		if ( $tax_total > 0.01 ) {
 			$rows[] = array(
-				'type'      => 'line',
 				'key'       => 'tax',
 				'label'     => __( 'Tax:', 'hp-pdf-invoices' ),
 				'raw_value' => $tax_total,
@@ -645,84 +646,41 @@ class Invoice {
 		}
 
 		$rows[] = array(
-			'type'      => 'line',
 			'key'       => 'order_total',
 			'label'     => __( 'Order Total:', 'hp-pdf-invoices' ),
 			'raw_value' => $order_total,
 			'bold'      => true,
 		);
 
-		$rows[] = array(
-			'type'  => 'section',
-			'key'   => 'payments_section',
-			'label' => __( 'Payments / Credits Applied', 'hp-pdf-invoices' ),
-		);
-
-		if ( $points_discount > 0.01 ) {
-			$rows[] = array(
-				'type'      => 'line',
-				'key'       => 'points_discount',
-				'label'     => $points_count > 0
-					? sprintf( __( 'Points Redeemed (%d points):', 'hp-pdf-invoices' ), $points_count )
-					: __( 'Points Redeemed:', 'hp-pdf-invoices' ),
-				'raw_value' => -1 * $points_discount,
-				'class'     => 'discount-line',
-			);
-		}
-
 		if ( $store_credit > 0.01 ) {
 			$rows[] = array(
-				'type'      => 'line',
 				'key'       => 'store_credit_applied',
-				'label'     => __( 'Store Credit Applied:', 'hp-pdf-invoices' ),
-				'raw_value' => -1 * $store_credit,
+				'label'     => __( 'Store Credit:', 'hp-pdf-invoices' ),
+				'raw_value' => -$store_credit,
 				'class'     => 'discount-line',
 			);
 		}
 
 		if ( $other_payments > 0.01 ) {
 			$rows[] = array(
-				'type'      => 'line',
 				'key'       => 'payments_received',
-				'label'     => __( 'Payments Received:', 'hp-pdf-invoices' ),
-				'raw_value' => -1 * $other_payments,
+				'label'     => __( 'Paid:', 'hp-pdf-invoices' ),
+				'raw_value' => -$other_payments,
 				'class'     => 'discount-line',
 			);
 		}
 
-		$rows[] = array(
-			'type'      => 'line',
-			'key'       => 'balance_due',
-			'label'     => $has_pending ? __( 'Balance before Wallet selections:', 'hp-pdf-invoices' ) : __( 'Balance Due:', 'hp-pdf-invoices' ),
-			'raw_value' => $balance_due,
-			'bold'      => true,
+		$balance_row = array(
+			'key'   => 'balance_due',
+			'label' => __( 'Balance Due:', 'hp-pdf-invoices' ),
+			'bold'  => true,
 		);
-		if ( $collection_unverified ) {
-			$rows[ count( $rows ) - 1 ]['text_value'] = __( 'Requires payment review', 'hp-pdf-invoices' );
+		if ( $balance_due <= 0.005 ) {
+			$balance_row['text_value'] = __( 'Paid in Full', 'hp-pdf-invoices' );
+		} else {
+			$balance_row['raw_value'] = $balance_due;
 		}
-		if ( $has_pending ) {
-			$rows[] = array( 'type' => 'section', 'key' => 'wallet_selected', 'label' => __( 'Wallet selections - not yet applied', 'hp-pdf-invoices' ) );
-			if ( $selection_unverified || $pending['points'] > 0 || $pending['amount'] > 0 ) {
-				$rows[] = array( 'type' => 'line', 'key' => 'points_selected', 'label' => $pending['points'] > 0 ? sprintf( __( 'Selected points (%d points):', 'hp-pdf-invoices' ), $pending['points'] ) : __( 'Selected points:', 'hp-pdf-invoices' ), 'raw_value' => -$pending['amount'] );
-				if ( $selection_unverified ) { $rows[ count( $rows ) - 1 ]['text_value'] = __( 'Value requires review', 'hp-pdf-invoices' ); }
-			}
-			if ( ! $pending['credit_verified'] || $pending['store_credit'] > 0 ) {
-				$rows[] = array( 'type' => 'line', 'key' => 'credit_selected', 'label' => __( 'Selected store credit:', 'hp-pdf-invoices' ), 'raw_value' => -$pending['store_credit'] );
-				if ( ! $pending['credit_verified'] ) { $rows[ count( $rows ) - 1 ]['text_value'] = __( 'Value requires review', 'hp-pdf-invoices' ); }
-			}
-			$rows[] = array( 'type' => 'line', 'key' => 'cash_after_selections', 'label' => __( 'Cash due after Wallet application:', 'hp-pdf-invoices' ), 'raw_value' => round( max( 0, $balance_due - $pending['amount'] - $pending['store_credit'] ), wc_get_price_decimals() ), 'bold' => true );
-			if ( $collection_unverified ) { $rows[ count( $rows ) - 1 ]['text_value'] = __( 'Requires payment review', 'hp-pdf-invoices' ); }
-		}
-
-		$rows[] = array(
-			'type'       => 'line',
-			'key'        => 'payment_status',
-			'label'      => __( 'Status:', 'hp-pdf-invoices' ),
-			'text_value' => $collection_unverified ? __( 'Requires payment review', 'hp-pdf-invoices' ) : ( $has_pending ? __( 'Wallet selections pending', 'hp-pdf-invoices' ) : ( $balance_due > 0
-				? sprintf( __( 'Due %s', 'hp-pdf-invoices' ), \wc_price( $balance_due, array( 'currency' => $this->order->get_currency() ) ) )
-				: __( 'Paid in Full', 'hp-pdf-invoices' ) ) ),
-			'bold'       => true,
-		);
+		$rows[] = $balance_row;
 
 		return $rows;
 	}
@@ -732,15 +690,6 @@ class Invoice {
 		$currency = $this->order->get_currency();
 
 		foreach ( $this->get_invoice_statement_rows() as $row ) {
-			if ( $row['type'] === 'section' ) {
-				$totals[ $row['key'] ] = array(
-					'label'   => $row['label'],
-					'value'   => '',
-					'is_section' => true,
-				);
-				continue;
-			}
-
 			if ( isset( $row['text_value'] ) ) {
 				$formatted_value = $row['text_value'];
 			} else {
@@ -818,10 +767,6 @@ class Invoice {
 		$totals = array();
 
 		foreach ( $this->get_invoice_statement_rows() as $row ) {
-			if ( $row['type'] !== 'line' ) {
-				continue;
-			}
-
 			if ( isset( $row['text_value'] ) ) {
 				$totals[] = array( 'key' => $row['key'], 'label' => rtrim( $row['label'], ':' ), 'text_value' => wp_strip_all_tags( $row['text_value'] ) );
 				continue;
@@ -830,7 +775,7 @@ class Invoice {
 			$totals[] = array(
 				'key'       => $row['key'],
 				'label'     => rtrim( $row['label'], ':' ),
-				'raw_value' => round( (float) $row['raw_value'], 2 ),
+				'raw_value' => (float) $row['raw_value'],
 			);
 		}
 
@@ -874,58 +819,62 @@ class Invoice {
 	}
 
 	/**
-	 * Use EAO's saved pending points selection for draft/unpaid admin orders.
+	 * Get the saved points count and its value before redemption.
 	 *
-	 * This keeps invoice exports aligned with the EAO summary before wallet/coupon
-	 * metadata has been written to the order.
-	 *
-	 * @return array{points:int,amount:float,verified:bool}
+	 * @return array{points:int,amount:float}
 	 */
-	private function get_eao_pending_points_intent() {
-		if ( ! $this->should_use_eao_pending_points_intent() ) {
-			return array(
-				'points' => 0,
-				'amount' => 0.0,
-				'verified' => true,
-			);
+	private function get_saved_points_selection(): array {
+		if ( ! $this->should_use_eao_pending_points_intent() || $this->get_points_discount_amount() > 0 ) {
+			return array( 'points' => 0, 'amount' => 0.0 );
+		}
+
+		$raw_points = $this->order->get_meta( '_eao_pending_points_to_redeem', true );
+		$points = $this->is_valid_selection_number( $raw_points, true ) ? (int) $raw_points : 0;
+		$this->load_eao_points_calculator();
+		if ( function_exists( 'eao_points_pending_redemption_discount' ) ) {
+			try {
+				$amount = (float) eao_points_pending_redemption_discount( $this->order );
+			} catch ( \Throwable $error ) {
+				$amount = 0.0;
+			}
+			if ( $amount > 0 ) {
+				return array( 'points' => $points, 'amount' => round( $amount, wc_get_price_decimals() ) );
+			}
 		}
 
 		$snapshot = $this->order->get_meta( '_eao_current_points_discount', true );
-		if ( is_array( $snapshot ) ) {
-			$raw_points = $snapshot['points'] ?? 0;
-			$raw_amount = $snapshot['amount'] ?? 0;
-			$points_valid = $this->is_valid_selection_number( $raw_points, true );
-			$amount_valid = $this->is_valid_selection_number( $raw_amount );
-			$points = $points_valid ? (int) $raw_points : 0;
-			$amount = $amount_valid ? round( (float) $raw_amount, wc_get_price_decimals() ) : 0.0;
-			if ( ! $points_valid || ! $amount_valid ) { return array( 'points' => $points, 'amount' => $amount, 'verified' => false ); }
+		if ( is_array( $snapshot )
+			&& $this->is_valid_selection_number( $snapshot['points'] ?? null, true )
+			&& $this->is_valid_selection_number( $snapshot['amount'] ?? null )
+			&& (float) $snapshot['amount'] > 0 ) {
+			return array( 'points' => $points ?: (int) $snapshot['points'], 'amount' => round( (float) $snapshot['amount'], wc_get_price_decimals() ) );
+		}
 
-			if ( $points > 0 || $amount > 0 ) {
-				return array(
-					'points' => $points,
-					'amount' => $amount,
-					'verified' => true,
-				);
+		return array( 'points' => $points, 'amount' => 0.0 );
+	}
+
+	/**
+	 * Load the EAO calculator when its admin page bootstrap has not run.
+	 */
+	private function load_eao_points_calculator(): void {
+		if ( ! function_exists( 'eao_points_pending_redemption_discount' ) && defined( 'EAO_PLUGIN_DIR' ) ) {
+			$eao_utility_file = EAO_PLUGIN_DIR . 'eao-utility-functions.php';
+			if ( is_readable( $eao_utility_file ) ) {
+				try {
+					require_once $eao_utility_file;
+				} catch ( \Throwable $error ) {
+				}
 			}
 		}
-		elseif ( $snapshot !== '' && $snapshot !== null ) { return array( 'points' => 0, 'amount' => 0.0, 'verified' => false ); }
+	}
 
-		$raw_pending_points = $this->order->get_meta( '_eao_pending_points_to_redeem', true );
-		if ( $raw_pending_points !== '' && ! $this->is_valid_selection_number( $raw_pending_points, true ) ) { return array( 'points' => 0, 'amount' => 0.0, 'verified' => false ); }
-		$pending_points = (int) $raw_pending_points;
-		if ( $pending_points > 0 ) {
-			return array(
-				'points' => $pending_points,
-				'amount' => 0.0, // A count alone does not establish its saved value.
-				'verified' => true,
-			);
+	private function get_saved_store_credit(): float {
+		if ( ! $this->should_use_eao_pending_points_intent() || $this->get_store_credit_applied() > 0 ) {
+			return 0.0;
 		}
 
-		return array(
-			'points' => 0,
-			'amount' => 0.0,
-			'verified' => true,
-		);
+		$credit = $this->order->get_meta( '_eao_pending_store_credit_to_apply', true );
+		return $this->is_valid_selection_number( $credit ) ? round( (float) $credit, wc_get_price_decimals() ) : 0.0;
 	}
 
 	private function is_valid_selection_number( $value, $whole = false ) {
