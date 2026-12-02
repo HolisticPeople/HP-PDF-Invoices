@@ -1,6 +1,14 @@
 # HP Invoices
 
+## 3.0.7
+
+Invoices show one totals block. Points reduce the order total, and store credit
+and payments reduce the balance due. Saved points without a known value show
+“To be applied.” Fully paid invoices show “Paid in Full” on the balance due line.
+
 ## 3.0.6
+
+Superseded by 3.0.7: the Wallet-selections block and review wording were removed.
 
 Refund memos use Core's public customer payment label contract for gateway
 refund descriptions and show the actual refund reason without the recognized
