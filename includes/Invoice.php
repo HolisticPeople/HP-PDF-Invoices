@@ -481,6 +481,10 @@ class Invoice {
 		if ( $snapshot !== null ) {
 			return $snapshot['cash_settled'] / pow( 10, $snapshot['minor_unit'] );
 		}
+		$marked_paid_cash = $this->get_marked_paid_cash_amount();
+		if ( $marked_paid_cash !== null ) {
+			return $marked_paid_cash;
+		}
 		$paid_total = 0.0;
 		if ( method_exists( $this->order, 'get_total_paid' ) ) {
 			$paid_total = (float) $this->order->get_total_paid();
@@ -497,14 +501,42 @@ class Invoice {
 	public function get_balance_due_amount() {
 		$saved_points = $this->get_saved_points_selection();
 		$saved_store_credit = $this->get_saved_store_credit();
+		$order_total = $this->get_displayed_order_total( $this->get_points_discount_amount() + $saved_points['amount'] );
+		$store_credit = $this->get_store_credit_applied() + $saved_store_credit;
 
 		return $this->calculate_balance_due(
-			$this->get_displayed_order_total( $this->get_points_discount_amount() + $saved_points['amount'] ),
-			$this->get_store_credit_applied() + $saved_store_credit,
-			$this->get_other_payments_received_amount(),
+			$order_total,
+			$store_credit,
+			$this->get_marked_paid_cash_amount( $order_total, $store_credit ) ?? $this->get_other_payments_received_amount(),
 			$saved_points['amount'],
 			$saved_store_credit
 		);
+	}
+
+	public function is_paid_in_full(): bool {
+		return $this->get_order_total_amount() > 0 && $this->get_balance_due_amount() <= 0.005;
+	}
+
+	private function is_marked_paid(): bool {
+		if ( ! method_exists( $this->order, 'get_meta' ) ) {
+			return false;
+		}
+		$status = $this->order->get_meta( '_hp_payment_collection_status', true, 'edit' );
+		return is_string( $status ) && strtolower( $status ) === 'paid';
+	}
+
+	/** Get the cash shown for a manually paid legacy invoice, if the fallback applies. */
+	private function get_marked_paid_cash_amount( ?float $order_total = null, ?float $store_credit = null ): ?float {
+		if ( $this->get_collection_snapshot() !== null || ! $this->is_marked_paid() ) {
+			return null;
+		}
+		if ( $order_total === null ) {
+			$saved_points = $this->get_saved_points_selection();
+			$order_total = $this->get_displayed_order_total( $this->get_points_discount_amount() + $saved_points['amount'] );
+		}
+		$store_credit = $store_credit ?? ( $this->get_store_credit_applied() + $this->get_saved_store_credit() );
+
+		return round( max( 0, $order_total - $store_credit ), wc_get_price_decimals() );
 	}
 
 	private function get_displayed_order_total( float $points_discount ): float {
@@ -516,6 +548,9 @@ class Invoice {
 		if ( $snapshot !== null ) {
 			$outstanding = $snapshot['outstanding'] / pow( 10, $snapshot['minor_unit'] );
 			return round( max( 0, $outstanding - $saved_points_amount - $saved_store_credit ), max( (int) $snapshot['minor_unit'], wc_get_price_decimals() ) );
+		}
+		if ( $this->is_marked_paid() ) {
+			return 0.0;
 		}
 
 		return round( max( 0, $order_total - $store_credit - $other_payments ), wc_get_price_decimals() );
@@ -588,10 +623,11 @@ class Invoice {
 		$saved_points = $this->get_saved_points_selection();
 		$saved_store_credit = $this->get_saved_store_credit();
 		$store_credit = $this->get_store_credit_applied() + $saved_store_credit;
-		$other_payments = $this->get_other_payments_received_amount();
 		$shipping_total = round( (float) $this->order->get_shipping_total(), wc_get_price_decimals() );
 		$tax_total = round( (float) $this->order->get_total_tax(), wc_get_price_decimals() );
 		$order_total = $this->get_displayed_order_total( $redeemed_discount + $saved_points['amount'] );
+		$marked_paid_cash = $this->get_marked_paid_cash_amount( $order_total, $store_credit );
+		$other_payments = $marked_paid_cash ?? $this->get_other_payments_received_amount();
 		$balance_due = $this->calculate_balance_due( $order_total, $store_credit, $other_payments, $saved_points['amount'], $saved_store_credit );
 
 		$rows[] = array(
@@ -661,7 +697,8 @@ class Invoice {
 			);
 		}
 
-		if ( $other_payments > 0.01 ) {
+		$minimum_payment = $marked_paid_cash !== null ? 0.0 : 0.01;
+		if ( $other_payments > $minimum_payment ) {
 			$rows[] = array(
 				'key'       => 'payments_received',
 				'label'     => __( 'Paid:', 'hp-pdf-invoices' ),

@@ -1,7 +1,13 @@
 <?php
 declare(strict_types=1);
 define('ABSPATH', __DIR__);
+define('HP_PDFI_PATH', dirname(__DIR__) . '/');
 function __($text, $domain = '') { return $text; }
+function _e($text, $domain = '') { echo __($text, $domain); }
+function esc_html($text) { return htmlspecialchars($text, ENT_QUOTES, 'UTF-8'); }
+function esc_attr($text) { return esc_html($text); }
+function get_option($name, $default = false) { return $name === 'hp_pdfi_shop_name' ? 'Test Shop' : $default; }
+function date_i18n($format, $timestamp = false) { return '2026-12-07'; }
 function wc_get_price_decimals() { return 2; }
 function wc_price($value, $options = []) { return '$' . number_format($value, 2, '.', ','); }
 function wp_json_encode($value) { return json_encode($value); }
@@ -18,6 +24,14 @@ class WC_Order {
     public function get_total_paid() { return $this->paid; }
     public function get_fees() { return []; }
     public function get_items($type = '') { return []; }
+    public function get_formatted_billing_address() { return ''; }
+    public function get_formatted_shipping_address() { return ''; }
+    public function get_billing_email() { return ''; }
+    public function get_billing_phone() { return ''; }
+    public function get_order_number() { return '42'; }
+    public function get_date_created() { return '2026-12-07'; }
+    public function get_payment_method_title() { return 'Manual'; }
+    public function get_customer_note() { return ''; }
 }
 $mode = 'valid';
 $reads = 0;
@@ -40,6 +54,7 @@ if ($test_mode !== 'absent-owner') {
             case 'unknown_state': return array_replace($base, ['balance_state'=>'banana']);
             case 'exception': return array_replace($base, ['balance_state'=>'exception']);
             case 'unavailable': return ['available'=>false];
+            case 'legacy_unavailable': return array_replace($base, ['available'=>false, 'exception_codes'=>['legacy_collection_history_unverified']]);
             case 'throws': throw new RuntimeException('Owner unavailable');
             default: return $base;
         }
@@ -90,6 +105,35 @@ function statement(InvoiceFixture $invoice): array {
     return [$rows, $raw];
 }
 
+function assert_paid_state(InvoiceFixture $invoice, bool $expected): void {
+    $before = serialize($invoice->order);
+    same($expected, $invoice->is_paid_in_full(), 'Public paid-in-full status');
+    $html = $invoice->get_html();
+    same(1, preg_match('~<h1 class="document-type-label">\s*INVOICE\s*(<small>PAID</small>)?\s*</h1>~', $html, $title), 'Rendered invoice title');
+    same($expected, isset($title[1]), 'PAID label inside the invoice title');
+    same((int) $expected, substr_count($html, '<small>PAID</small>'), 'PAID label appears only for a paid invoice');
+    same($before, serialize($invoice->order), 'Paid status and template rendering perform no order mutation');
+}
+
+function assert_marked_paid_statement(InvoiceFixture $invoice, float $cash): void {
+    $before = serialize($invoice->order);
+    [$rows, $raw] = statement($invoice);
+    same($cash, $invoice->get_other_payments_received_amount(), 'Public cash amount for an order marked paid');
+    same(0.0, $invoice->get_balance_due_amount(), 'Zero public balance for an order marked paid');
+    same('Paid in Full', $rows['balance_due']['value'], 'Zero balance in the formatted export');
+    same('Paid in Full', $raw['balance_due']['text_value'], 'Zero balance in the raw export');
+    if ($cash > 0) {
+        same('Paid:', $rows['payments_received']['label'], 'Cash payment label');
+        same('-' . wc_price($cash), $rows['payments_received']['value'], 'Formatted cash paid');
+        same(-$cash, $raw['payments_received']['raw_value'], 'Raw cash paid');
+    } else {
+        same(false, isset($rows['payments_received']), 'No cash row when credit or points cover the total');
+    }
+    assert_paid_state($invoice, true);
+    same($before, serialize($invoice->order), 'Marked-paid fallback leaves order meta and status intact');
+}
+
+$markedPaid = ['_hp_payment_collection_status'=>'paid'];
 $pendingPoints = ['_eao_pending_points_to_redeem'=>462];
 $selection = ['_eao_current_points_discount'=>['points'=>388,'amount'=>38.80], '_eao_pending_points_to_redeem'=>388, '_eao_pending_store_credit_to_apply'=>144];
 if ($test_mode === 'absent-owner') {
@@ -99,6 +143,7 @@ if ($test_mode === 'absent-owner') {
     same('$372.00', $rows['order_total']['value'], 'Order total without collection owner');
     same('$372.00', $rows['balance_due']['value'], 'Numeric balance without collection owner');
     same(372.0, $raw['balance_due']['raw_value'], 'Raw balance without collection owner');
+    assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid)), 656.28);
     echo "Invoice totals with absent Core collection and EAO functions passed.\n";
     exit(0);
 }
@@ -180,7 +225,8 @@ same(473.48, $raw['balance_due']['raw_value'], 'Raw balance with saved points an
 
 $mode = 'paid';
 $paid = new WC_Order(['_hp_wallet_points_redeemed'=>815, '_hp_wallet_points_discount'=>81.50], 'delivered', 632.67);
-[$rows, $raw] = statement(new InvoiceFixture($paid));
+$invoice = new InvoiceFixture($paid);
+[$rows, $raw] = statement($invoice);
 same('Points (815 points):', $rows['points_discount']['label'], 'Redeemed count on a historical order');
 same('-$81.50', $rows['points_discount']['value'], 'Historical points discount');
 same('$551.17', $rows['order_total']['value'], 'Historical order total');
@@ -188,6 +234,7 @@ same('Paid:', $rows['payments_received']['label'], 'Cash payment label');
 same('-$551.17', $rows['payments_received']['value'], 'Cash received comes from Core');
 same('Paid in Full', $rows['balance_due']['value'], 'No remaining balance');
 same('Paid in Full', $raw['balance_due']['text_value'], 'Raw export carries paid text');
+assert_paid_state($invoice, true);
 
 $mode = 'valid';
 $outstanding = 47348;
@@ -224,12 +271,41 @@ same(0.006, $raw['balance_due']['raw_value'], 'Raw balance preserves Core precis
 $minorUnit = 2;
 $outstanding = 65628;
 
-foreach (['wrong_order', 'wrong_currency', 'negative', 'malformed', 'unknown_state', 'exception', 'unavailable', 'throws'] as $mode) {
+foreach (['wrong_order', 'wrong_currency', 'negative', 'malformed', 'unknown_state', 'exception', 'unavailable', 'legacy_unavailable', 'throws'] as $mode) {
     [$rows, $raw] = statement(new InvoiceFixture(new WC_Order($selection, 'pending', 656.28, 42.50)));
     same('-$42.50', $rows['payments_received']['value'], 'Fallback cash received for ' . $mode);
     same('$430.98', $rows['balance_due']['value'], 'Numeric fallback balance for ' . $mode);
     same(430.98, $raw['balance_due']['raw_value'], 'Raw fallback balance for ' . $mode);
 }
+
+$mode = 'legacy_unavailable';
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid)), 656.28);
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid + ['_hp_wallet_credit_applied'=>144])), 512.28);
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid + $selection)), 473.48);
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid + ['_hp_wallet_credit_applied'=>656.28])), 0.0);
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid + ['_hp_wallet_points_redeemed'=>656, '_hp_wallet_points_discount'=>656.28])), 0.0);
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid + ['_hp_wallet_credit_applied'=>656.27])), 0.01);
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order(['_hp_payment_collection_status'=>'PAID'])), 656.28);
+assert_paid_state(new InvoiceFixture(new WC_Order($markedPaid, 'pending', 0.0)), false);
+
+foreach ([new WC_Order(['_hp_payment_collection_status'=>'unpaid']), new WC_Order(), new WC_Order([], 'completed')] as $order) {
+    $invoice = new InvoiceFixture($order);
+    [$rows, $raw] = statement($invoice);
+    same(false, isset($rows['payments_received']), 'No cash row without a stored paid status');
+    same('$656.28', $rows['balance_due']['value'], 'Full formatted balance without a stored paid status');
+    same(656.28, $raw['balance_due']['raw_value'], 'Full raw balance without a stored paid status');
+    assert_paid_state($invoice, false);
+}
+
+$mode = 'throws';
+assert_marked_paid_statement(new InvoiceFixture(new WC_Order($markedPaid)), 656.28);
+
+$mode = 'valid';
+$invoice = new InvoiceFixture(new WC_Order($markedPaid, 'pending', 656.28, 42.50));
+[$rows, $raw] = statement($invoice);
+same(false, isset($rows['payments_received']), 'Core cash amount takes precedence over the stored paid status');
+same(656.28, $raw['balance_due']['raw_value'], 'Core outstanding amount takes precedence over the stored paid status');
+assert_paid_state($invoice, false);
 
 $mode = 'valid';
 $invoice = new InvoiceFixture(new WC_Order(['_eao_pending_points_to_redeem'=>300]));
