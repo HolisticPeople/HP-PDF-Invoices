@@ -311,56 +311,70 @@ class Invoice {
 	}
 
 	/**
-	 * Get the EAO "items total (gross)" amount.
+	 * Get the gross amount from the saved WooCommerce lines.
+	 *
+	 * Use the saved line totals plus the points coupon discount when that
+	 * amount exceeds the saved line subtotals.
 	 *
 	 * @return float
 	 */
 	public function get_items_total_gross_amount() {
-		$items_total = 0.0;
+		$amounts = $this->get_saved_line_amounts();
 
-		foreach ( $this->order->get_items() as $item ) {
-			$items_total += (float) $item->get_subtotal();
-		}
-
-		return round( $items_total, wc_get_price_decimals() );
+		return round( max( $amounts['subtotal'], $amounts['total'] + $amounts['points_coupon_discount'] ), wc_get_price_decimals() );
 	}
 
 	/**
-	 * Get the EAO total product discount amount.
+	 * Get the product discount from the saved WooCommerce line subtotals and totals.
 	 *
-	 * This reflects item/global product discounts from EAO and excludes wallet
-	 * payments so the invoice matches the order-editor summary.
+	 * Legacy points coupons appear separately on the invoice.
 	 *
 	 * @return float
 	 */
 	public function get_total_product_discount_amount() {
-		if ( function_exists( 'eao_calculate_total_item_level_discounts' ) ) {
-			return round( max( 0, (float) eao_calculate_total_item_level_discounts( $this->order ) ), wc_get_price_decimals() );
-		}
+		$amounts = $this->get_saved_line_amounts();
 
-		$global_discount_percent = (float) $this->order->get_meta( '_eao_global_product_discount_percent' );
-		$product_discount = 0.0;
+		return max( 0.0, round( $amounts['line_discount'] - $amounts['points_coupon_discount'], wc_get_price_decimals() ) );
+	}
 
+	/**
+	 * Sum the saved WooCommerce line amounts and points coupon discounts before rounding.
+	 *
+	 * @return array{subtotal:float,total:float,line_discount:float,points_coupon_discount:float}
+	 */
+	private function get_saved_line_amounts(): array {
+		$subtotal = 0.0;
+		$total = 0.0;
+		$line_discount = 0.0;
 		foreach ( $this->order->get_items() as $item ) {
-			$original_total = (float) $item->get_subtotal();
-			$item_discount_percent = (float) $item->get_meta( '_eao_item_discount_percent' );
-			$exclude_global = $item->get_meta( '_eao_exclude_global_discount' ) === 'yes'
-				|| $item->get_meta( '_eao_exclude_from_global_discount' ) === 'yes';
+			$line_subtotal = (float) $item->get_subtotal();
+			$line_total = (float) $item->get_total();
+			$subtotal += $line_subtotal;
+			$total += $line_total;
+			$line_discount += $line_subtotal - $line_total;
+		}
 
-			if ( $item_discount_percent > 0 ) {
-				$discount_percent = $item_discount_percent;
-			} elseif ( ! $exclude_global && $global_discount_percent > 0 ) {
-				$discount_percent = $global_discount_percent;
-			} else {
-				$discount_percent = 0;
-			}
+		return array(
+			'subtotal'               => $subtotal,
+			'total'                  => $total,
+			'line_discount'          => $line_discount,
+			'points_coupon_discount' => $this->get_points_coupon_discount_amount(),
+		);
+	}
 
-			if ( $discount_percent > 0 ) {
-				$product_discount += $original_total * ( $discount_percent / 100 );
+	/**
+	 * Sum the discounts stored on legacy YITH points coupon items.
+	 */
+	private function get_points_coupon_discount_amount(): float {
+		$total = 0.0;
+		foreach ( $this->order->get_items( 'coupon' ) as $coupon ) {
+			if ( method_exists( $coupon, 'get_code' ) && method_exists( $coupon, 'get_discount' )
+				&& strncasecmp( (string) $coupon->get_code(), 'ywpar_', 6 ) === 0 ) {
+				$total += (float) $coupon->get_discount();
 			}
 		}
 
-		return round( max( 0, $product_discount ), wc_get_price_decimals() );
+		return $total;
 	}
 
 	/**
@@ -399,15 +413,11 @@ class Invoice {
 	}
 
 	/**
-	 * Get the EAO "products total (net)" amount.
+	 * Get the saved WooCommerce line amounts net of the product discount.
 	 *
 	 * @return float
 	 */
 	public function get_products_total_net_amount() {
-		if ( function_exists( 'eao_calculate_products_total' ) ) {
-			return round( max( 0, (float) eao_calculate_products_total( $this->order ) ), wc_get_price_decimals() );
-		}
-
 		return round(
 			max( 0, $this->get_items_total_gross_amount() - $this->get_total_product_discount_amount() ),
 			wc_get_price_decimals()
