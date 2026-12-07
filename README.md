@@ -1,5 +1,12 @@
 # HP Invoices
 
+## 3.0.10
+
+The Product Discount row now uses the saved WooCommerce order lines so invoice
+totals match WooCommerce. Recalculating discount percentages could put the
+invoice a few cents off (order 133989 showed 638.38 instead of 638.40) or give
+the wrong total when a line was excluded from a global discount or priced by hand.
+
 ## 3.0.9
 
 Orders marked paid show a zero balance and the payment amount after points and
