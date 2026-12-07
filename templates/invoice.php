@@ -82,6 +82,11 @@ $prefix = get_option( 'hp_pdfi_invoice_prefix', '' );
 			padding: 10px;
 			<?php endif; ?>
 		}
+		.document-type-label small {
+			font-size: 10pt;
+			margin-left: 8pt;
+			vertical-align: middle;
+		}
 		.order-data-addresses td {
 			width: 33%;
 		}
@@ -194,7 +199,12 @@ $prefix = get_option( 'hp_pdfi_invoice_prefix', '' );
 	</tr>
 </table>
 
-<h1 class="document-type-label"><?php _e( 'INVOICE', 'hp-pdf-invoices' ); ?></h1>
+<h1 class="document-type-label">
+	<?php _e( 'INVOICE', 'hp-pdf-invoices' ); ?>
+	<?php if ( $invoice->is_paid_in_full() ) : ?>
+		<small><?php echo esc_html( __( 'PAID', 'hp-pdf-invoices' ) ); ?></small>
+	<?php endif; ?>
+</h1>
 
 <table class="order-data-addresses">
 	<tr>

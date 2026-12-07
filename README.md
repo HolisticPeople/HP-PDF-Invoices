@@ -1,5 +1,11 @@
 # HP Invoices
 
+## 3.0.9
+
+Orders marked paid show a zero balance and the payment amount after points and
+store credit when Core collection records are unavailable. Paid invoices carry a
+PAID label in PDF and DOCX.
+
 ## 3.0.8
 
 Loads EAO's points calculator on invoice export so saved points show their value.
