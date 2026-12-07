@@ -284,7 +284,7 @@ class DOCXMaker {
 	 */
 	protected function addInvoiceTitle( $section ) {
 		$section->addText(
-			__( 'INVOICE', 'hp-pdf-invoices' ),
+			__( 'INVOICE', 'hp-pdf-invoices' ) . ( $this->invoice->is_paid_in_full() ? ' - ' . __( 'PAID', 'hp-pdf-invoices' ) : '' ),
 			array( 'bold' => true, 'size' => 24 ),
 			array( 'alignment' => Jc::START, 'spaceAfter' => 60 )
 		);
