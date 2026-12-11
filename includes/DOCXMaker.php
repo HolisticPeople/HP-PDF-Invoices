@@ -379,7 +379,12 @@ class DOCXMaker {
 		$table->addCell( 1500, $headerStyle )->addText( __( 'Total', 'hp-pdf-invoices' ), $boldFont, array( 'alignment' => Jc::END ) );
 
 		// Data rows
-		foreach ( $this->order->get_items() as $item ) {
+		$shipping_line_ids = $this->invoice->get_special_shipping_line_ids();
+		foreach ( $this->order->get_items() as $item_id => $item ) {
+			if ( in_array( (int) $item_id, $shipping_line_ids, true ) ) {
+				continue;
+			}
+
 			$product      = $item->get_product();
 			$quantity     = $item->get_quantity();
 			$line_subtotal = (float) $item->get_subtotal();
