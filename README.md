@@ -1,5 +1,11 @@
 # HP Invoices
 
+## 3.0.11
+
+Positive special-order shipping charges identified by HP Core now appear in the
+Shipping row in PDF, DOCX and Excel invoices. Order totals and balances due are
+unchanged.
+
 ## 3.0.10
 
 The Product Discount row now uses the saved WooCommerce order lines so invoice
@@ -43,6 +49,7 @@ Verify with PHP8.5:
 
 ```powershell
 php tests/admin-zen-ownership.php
+php tests/invoice-special-order-shipping-row.php
 php tests/refund-customer-display.php C:/path/to/HP-Core-Infrastructure
 php tests/invoice-payment-statement.php C:/path/to/HP-Core-Infrastructure
 php tests/invoice-payment-statement.php C:/path/to/HP-Core-Infrastructure absent-owner

@@ -26,6 +26,7 @@ class Invoice {
 	public $show_images;
 	private $collection_snapshot_loaded = false;
 	private $collection_snapshot = null;
+	private ?array $special_shipping_line_ids = null;
 
 	public function __construct( $order ) {
 		$this->order = $order;
@@ -149,11 +150,68 @@ class Invoice {
 		return ob_get_clean();
 	}
 
+	/** Get the line item IDs classified by Core as positive special-order shipping charges. */
+	public function get_special_shipping_line_ids(): array {
+		if ( $this->special_shipping_line_ids !== null ) {
+			return $this->special_shipping_line_ids;
+		}
+
+		$this->special_shipping_line_ids = array();
+		if ( ! function_exists( 'hp_order_special_v1' ) ) {
+			return $this->special_shipping_line_ids;
+		}
+
+		try {
+			$classification = \hp_order_special_v1( $this->order );
+		} catch ( \Throwable $e ) {
+			return $this->special_shipping_line_ids;
+		}
+
+		if ( ! is_array( $classification )
+			|| ( $classification['known'] ?? null ) !== true
+			|| ( $classification['is_special'] ?? null ) !== true
+			|| ! is_array( $classification['lines'] ?? null ) ) {
+			return $this->special_shipping_line_ids;
+		}
+
+		$items = $this->order->get_items();
+		foreach ( $classification['lines'] as $item_id => $line ) {
+			if ( is_int( $item_id ) && isset( $items[ $item_id ] ) && is_array( $line )
+				&& ( $line['role'] ?? null ) === 'shipping_charge' && (float) $items[ $item_id ]->get_total() > 0 ) {
+				$this->special_shipping_line_ids[] = $item_id;
+			}
+		}
+
+		return $this->special_shipping_line_ids;
+	}
+
+	/** Get the rounded sum of the saved, discounted shipping charge lines. */
+	public function get_special_shipping_amount(): float {
+		$ids = $this->get_special_shipping_line_ids();
+		if ( empty( $ids ) ) {
+			return 0.0;
+		}
+
+		$amount = 0.0;
+		foreach ( $this->order->get_items() as $item_id => $item ) {
+			if ( in_array( (int) $item_id, $ids, true ) ) {
+				$amount += (float) $item->get_total();
+			}
+		}
+
+		return round( $amount, wc_get_price_decimals() );
+	}
+
 	public function get_order_items() {
 		$items = $this->order->get_items();
+		$ids = $this->get_special_shipping_line_ids();
 		$data = array();
 
 		foreach ( $items as $item_id => $item ) {
+			if ( in_array( (int) $item_id, $ids, true ) ) {
+				continue;
+			}
+
 			$product = $item->get_product();
 			$line_total = $item->get_total();        // Paid total (after discounts)
 			$line_subtotal = $item->get_subtotal();  // Original total (before discounts)
@@ -320,8 +378,12 @@ class Invoice {
 	 */
 	public function get_items_total_gross_amount() {
 		$amounts = $this->get_saved_line_amounts();
+		$decimals = wc_get_price_decimals();
+		$gross = round( max( $amounts['subtotal'], $amounts['total'] + $amounts['points_coupon_discount'] ), $decimals );
+		$shipping_amount = $this->get_special_shipping_amount();
 
-		return round( max( $amounts['subtotal'], $amounts['total'] + $amounts['points_coupon_discount'] ), wc_get_price_decimals() );
+		// Round the original subtotal before moving the rounded shipping amount.
+		return $shipping_amount > 0 ? round( $gross - $shipping_amount, $decimals ) : $gross;
 	}
 
 	/**
@@ -465,6 +527,14 @@ class Invoice {
 		return $summary;
 	}
 
+	private function get_shipping_total_amount(): float {
+		$decimals = wc_get_price_decimals();
+		$native_shipping = round( (float) $this->order->get_shipping_total(), $decimals );
+		$shipping_amount = $this->get_special_shipping_amount();
+
+		return $shipping_amount > 0 ? round( $native_shipping + $shipping_amount, $decimals ) : $native_shipping;
+	}
+
 	/**
 	 * Get the invoice charges total before payments and credits are applied.
 	 *
@@ -475,7 +545,7 @@ class Invoice {
 		$total -= $this->get_total_product_discount_amount();
 		$total -= $this->get_admin_discount_amount();
 		$total += $this->get_additional_charge_amount();
-		$total += round( (float) $this->order->get_shipping_total(), wc_get_price_decimals() );
+		$total += $this->get_shipping_total_amount();
 		$total += round( (float) $this->order->get_total_tax(), wc_get_price_decimals() );
 
 		return round( max( 0, $total ), wc_get_price_decimals() );
@@ -633,7 +703,7 @@ class Invoice {
 		$saved_points = $this->get_saved_points_selection();
 		$saved_store_credit = $this->get_saved_store_credit();
 		$store_credit = $this->get_store_credit_applied() + $saved_store_credit;
-		$shipping_total = round( (float) $this->order->get_shipping_total(), wc_get_price_decimals() );
+		$shipping_total = $this->get_shipping_total_amount();
 		$tax_total = round( (float) $this->order->get_total_tax(), wc_get_price_decimals() );
 		$order_total = $this->get_displayed_order_total( $redeemed_discount + $saved_points['amount'] );
 		$marked_paid_cash = $this->get_marked_paid_cash_amount( $order_total, $store_credit );
@@ -772,9 +842,14 @@ class Invoice {
 	 */
 	public function get_raw_order_items() {
 		$items = $this->order->get_items();
+		$ids = $this->get_special_shipping_line_ids();
 		$data = array();
 
 		foreach ( $items as $item_id => $item ) {
+			if ( in_array( (int) $item_id, $ids, true ) ) {
+				continue;
+			}
+
 			$product = $item->get_product();
 			$line_total = (float) $item->get_total();
 			$line_subtotal = (float) $item->get_subtotal();
