@@ -253,8 +253,11 @@ class ExcelMaker {
 			__( 'Order Number:', 'hp-pdf-invoices' )   => $order->get_order_number(),
 			__( 'Order Date:', 'hp-pdf-invoices' )     => date_i18n( get_option( 'date_format' ), strtotime( $order->get_date_created() ) ),
 			__( 'Order Status:', 'hp-pdf-invoices' )   => wc_get_order_status_name( $order->get_status() ),
-			__( 'Payment Method:', 'hp-pdf-invoices' ) => $order->get_payment_method_title(),
 		);
+		$payment_method = $this->invoice->get_payment_method_display();
+		if ( $payment_method !== '' ) {
+			$invoiceData[ __( 'Payment Method:', 'hp-pdf-invoices' ) ] = $payment_method;
+		}
 
 		foreach ( $invoiceData as $label => $value ) {
 			$sheet->setCellValue( 'A' . $row, $label );

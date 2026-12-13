@@ -150,6 +150,76 @@ class Invoice {
 		return ob_get_clean();
 	}
 
+	public static function payment_method_display_for_order( $order ): string {
+		$title = trim( (string) $order->get_payment_method_title() );
+		if ( $title !== '' ) {
+			return $title;
+		}
+
+		$method = (string) $order->get_payment_method();
+		$callback = array( '\\HP_Core\\Services\\OrderPaymentDisplay', 'get_payment_method_label' );
+		if ( $method !== '' && is_callable( $callback ) ) {
+			$label = call_user_func( $callback, $method, '' );
+			if ( is_string( $label ) && trim( $label ) !== '' && strcasecmp( $label, $method ) !== 0 ) {
+				return $label;
+			}
+		}
+
+		if ( ! function_exists( 'hp_core_order_collection_snapshot_v1' ) ) {
+			return '';
+		}
+		try {
+			$snapshot = \hp_core_order_collection_snapshot_v1( $order );
+		} catch ( \Throwable $error ) {
+			return '';
+		}
+		if ( ! is_array( $snapshot ) || ( $snapshot['contract_version'] ?? null ) !== '2.0'
+			|| ( $snapshot['available'] ?? null ) !== true
+			|| ( $snapshot['order_id'] ?? null ) !== (int) $order->get_id()
+			|| ! is_array( $snapshot['evidence'] ?? null ) ) {
+			return '';
+		}
+
+		$labels = array(
+			'manual_check'         => __( 'Check', 'hp-pdf-invoices' ),
+			'manual_bank_transfer' => __( 'Bank transfer', 'hp-pdf-invoices' ),
+			'manual_cash'          => __( 'Cash', 'hp-pdf-invoices' ),
+			'manual_other'         => __( 'Other', 'hp-pdf-invoices' ),
+		);
+		$net_by_source = array();
+		$settled_sources = array();
+		foreach ( $snapshot['evidence'] as $row ) {
+			if ( ! is_array( $row ) ) {
+				continue;
+			}
+			$source = $row['source'] ?? null;
+			$kind = $row['kind'] ?? null;
+			$amount = $row['amount_minor'] ?? null;
+			if ( ! is_string( $source ) || ! isset( $labels[ $source ] )
+				|| ! is_string( $kind ) || ! is_int( $amount ) || $amount < 0 ) {
+				continue;
+			}
+			if ( $kind === 'settlement' ) {
+				$settled_sources[ $source ] = $labels[ $source ];
+				$net_by_source[ $source ] = ( $net_by_source[ $source ] ?? 0 ) + $amount;
+			} elseif ( $kind === 'reversal' ) {
+				$net_by_source[ $source ] = ( $net_by_source[ $source ] ?? 0 ) - $amount;
+			}
+		}
+
+		$active_labels = array();
+		foreach ( $settled_sources as $source => $label ) {
+			if ( $net_by_source[ $source ] > 0 ) {
+				$active_labels[] = $label;
+			}
+		}
+		return implode( ', ', array_unique( $active_labels ) );
+	}
+
+	public function get_payment_method_display(): string {
+		return self::payment_method_display_for_order( $this->order );
+	}
+
 	/** Get the line item IDs classified by Core as positive special-order shipping charges. */
 	public function get_special_shipping_line_ids(): array {
 		if ( $this->special_shipping_line_ids !== null ) {
