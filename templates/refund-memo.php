@@ -51,7 +51,7 @@ $shop_address_compact = implode( ', ', $shop_address_lines );
 $groups       = $memo->get_refund_groups();
 $summary      = $memo->get_summary();
 $order_date   = $order->get_date_created() ? $memo->format_date( $order->get_date_created() ) : '';
-$payment_name = $order->get_payment_method_title() ?: $order->get_payment_method();
+$payment_name = \HP_PDFI\Invoice::payment_method_display_for_order( $order ) ?: $order->get_payment_method();
 ?>
 <!DOCTYPE html>
 <html>

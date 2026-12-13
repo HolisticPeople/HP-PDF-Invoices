@@ -236,10 +236,13 @@ $prefix = get_option( 'hp_pdfi_invoice_prefix', '' );
 					<th><?php _e( 'Order Date:', 'hp-pdf-invoices' ); ?></th>
 					<td><?php echo date_i18n( get_option( 'date_format' ), strtotime( $order->get_date_created() ) ); ?></td>
 				</tr>
-				<tr>
-					<th><?php _e( 'Payment Method:', 'hp-pdf-invoices' ); ?></th>
-					<td><?php echo $order->get_payment_method_title(); ?></td>
-				</tr>
+				<?php $payment_method = $invoice->get_payment_method_display(); ?>
+				<?php if ( $payment_method !== '' ) : ?>
+					<tr>
+						<th><?php _e( 'Payment Method:', 'hp-pdf-invoices' ); ?></th>
+						<td><?php echo esc_html( $payment_method ); ?></td>
+					</tr>
+				<?php endif; ?>
 			</table>
 		</td>
 	</tr>
