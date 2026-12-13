@@ -1,5 +1,11 @@
 # HP Invoices
 
+## 3.0.12
+
+The Payment Method row shows the hand payment method (Check, Bank transfer,
+Cash, or Other) from HP Core. PDF, DOCX and Excel invoices omit the row when
+there is no payment method to show.
+
 ## 3.0.11
 
 Positive special-order shipping charges identified by HP Core now appear in the
